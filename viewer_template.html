@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Birdsong in 3D</title>
+<!--
+  birdsong3d viewer template.
+  This file is a TEMPLATE: birdsong3d.py injects the point-cloud JSON in place
+  of the /*__DATA__*/ token and the base64 audio in place of __AUDIO_DATA_URI__,
+  producing a self-contained <name>_viewer.html. Open THAT generated file.
+  Edit this template to restyle every viewer the tool produces.
+-->
+<style>
+  :root { --bg:#1a1c22; --panel:rgba(28,30,38,0.82); --line:rgba(255,255,255,0.12);
+          --txt:#e8e8ee; --dim:#9aa0ad; --accent:#7cc6ff; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; }
+  body { background:var(--bg); color:var(--txt); overflow:hidden;
+         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  #stage { position:fixed; inset:0; }
+  canvas { display:block; }
+
+  .panel { position:fixed; background:var(--panel); border:1px solid var(--line);
+           border-radius:12px; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+
+  /* title */
+  #title { top:18px; left:18px; padding:14px 18px; max-width:340px; }
+  #title h1 { font-size:17px; font-weight:600; letter-spacing:.2px; }
+  #title .sub { color:var(--dim); font-size:12px; margin-top:4px; line-height:1.5; }
+
+  /* settings */
+  #settings { top:18px; right:18px; padding:14px 16px; width:236px; }
+  #settings h2 { font-size:11px; text-transform:uppercase; letter-spacing:1.4px;
+                 color:var(--dim); margin-bottom:10px; }
+  .row { display:flex; align-items:center; justify-content:space-between; margin:9px 0; font-size:13px; }
+  select { background:#2a2d37; color:var(--txt); border:1px solid var(--line);
+           border-radius:7px; padding:5px 8px; font-size:12.5px; outline:none; }
+  .switch { position:relative; width:38px; height:21px; flex:0 0 auto; }
+  .switch input { opacity:0; width:0; height:0; }
+  .slider { position:absolute; inset:0; background:#3a3d49; border-radius:21px; cursor:pointer; transition:.18s; }
+  .slider:before { content:""; position:absolute; height:15px; width:15px; left:3px; top:3px;
+                   background:#fff; border-radius:50%; transition:.18s; }
+  input:checked + .slider { background:var(--accent); }
+  input:checked + .slider:before { transform:translateX(17px); }
+
+  /* legend */
+  #legend { left:18px; top:50%; transform:translateY(-50%); padding:14px 14px; width:104px; }
+  #legend .lbl { font-size:10px; text-transform:uppercase; letter-spacing:1.1px;
+                 color:var(--dim); margin-bottom:8px; line-height:1.4; }
+  #legend .bar-wrap { display:flex; gap:8px; height:200px; }
+  #legBar { width:16px; border-radius:4px; flex:0 0 auto; }
+  #legTicks { display:flex; flex-direction:column; justify-content:space-between;
+              font-size:10.5px; color:var(--dim); }
+
+  /* transport */
+  #transport { bottom:20px; left:50%; transform:translateX(-50%); padding:12px 16px;
+               display:flex; align-items:center; gap:14px; width:min(620px,calc(100vw - 40px)); }
+  #play { width:42px; height:42px; flex:0 0 auto; border-radius:50%; border:none;
+          background:var(--accent); color:#10131a; font-size:17px; cursor:pointer;
+          display:flex; align-items:center; justify-content:center; }
+  #play:hover { filter:brightness(1.08); }
+  #scrub { flex:1; -webkit-appearance:none; appearance:none; height:5px; border-radius:3px;
+           background:#3a3d49; outline:none; cursor:pointer; }
+  #scrub::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px;
+           border-radius:50%; background:var(--accent); border:2px solid #10131a; }
+  #scrub::-moz-range-thumb { width:14px; height:14px; border-radius:50%;
+           background:var(--accent); border:2px solid #10131a; }
+  #clock { font-variant-numeric:tabular-nums; font-size:12px; color:var(--dim);
+           flex:0 0 auto; min-width:84px; text-align:right; }
+  #speed { flex:0 0 auto; }
+
+  /* now-playing readout */
+  #now { bottom:20px; left:18px; padding:11px 13px; width:190px; font-size:11.5px; }
+  #now h2 { font-size:10px; text-transform:uppercase; letter-spacing:1.2px;
+            color:var(--dim); margin-bottom:7px; }
+  #now .nrow { display:flex; justify-content:space-between; margin:3px 0; }
+  #now .nrow span:last-child { color:#fff; font-variant-numeric:tabular-nums; }
+
+  /* tooltip + hint */
+  #tip { position:fixed; pointer-events:none; background:rgba(12,13,18,0.94);
+         border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+         font-size:11.5px; display:none; z-index:20; line-height:1.6; }
+  #tip b { color:var(--accent); }
+  #hint { bottom:74px; left:50%; transform:translateX(-50%); color:var(--dim);
+          font-size:11px; position:fixed; text-align:center; }
+  @media (max-width:720px){ #now,#legend{ display:none; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="title" class="panel">
+  <h1 id="titleText">Birdsong in 3D</h1>
+  <div class="sub" id="titleSub">Each sphere is a moment of the song. Drag to orbit, scroll to zoom.</div>
+</div>
+
+<div id="settings" class="panel">
+  <h2>View</h2>
+  <div class="row"><label for="colorBy">Colour by</label>
+    <select id="colorBy">
+      <option value="centroid">Spectral centroid</option>
+      <option value="bandwidth">Spectral spread</option>
+      <option value="flatness">Spectral flatness</option>
+      <option value="rms">Loudness</option>
+      <option value="chroma">Chroma concentration</option>
+      <option value="time">Time</option>
+    </select>
+  </div>
+  <div class="row"><span>Auto-rotate</span>
+    <label class="switch"><input type="checkbox" id="tRotate" checked><span class="slider"></span></label></div>
+  <div class="row"><span>Trajectory lines</span>
+    <label class="switch"><input type="checkbox" id="tLines" checked><span class="slider"></span></label></div>
+  <div class="row"><span>Glow trail</span>
+    <label class="switch"><input type="checkbox" id="tTrail" checked><span class="slider"></span></label></div>
+</div>
+
+<div id="legend" class="panel">
+  <div class="lbl" id="legLabel">Spectral centroid</div>
+  <div class="bar-wrap">
+    <div id="legBar"></div>
+    <div id="legTicks"></div>
+  </div>
+</div>
+
+<div id="now" class="panel">
+  <h2>Now playing</h2>
+  <div class="nrow"><span>Centroid</span><span id="nCent">--</span></div>
+  <div class="nrow"><span>Spread</span><span id="nBand">--</span></div>
+  <div class="nrow"><span>Flatness</span><span id="nFlat">--</span></div>
+  <div class="nrow"><span>Loudness</span><span id="nRms">--</span></div>
+  <div class="nrow"><span>Chroma</span><span id="nChr">--</span></div>
+</div>
+
+<div id="hint">space = play / pause &nbsp;·&nbsp; R = reset view</div>
+
+<div id="transport" class="panel">
+  <button id="play" title="Play / pause">&#9654;</button>
+  <input id="scrub" type="range" min="0" max="100" value="0" step="0.01">
+  <span id="clock">0:00 / 0:00</span>
+  <select id="speed" title="Playback speed">
+    <option value="0.5">0.5&times;</option>
+    <option value="1" selected>1&times;</option>
+    <option value="1.5">1.5&times;</option>
+  </select>
+</div>
+
+<div id="tip"></div>
+<audio id="audio" src="__AUDIO_DATA_URI__" preload="auto"></audio>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+const DATA = /*__DATA__*/;
+
+/* ------------------------------------------------------------------ *
+ *  Colour palettes (rgb stops, 0..255) and feature configuration
+ * ------------------------------------------------------------------ */
+const PALETTES = {
+  turbo:   [[48,18,59],[64,94,213],[35,168,221],[60,222,140],[166,236,44],
+            [240,205,30],[251,128,27],[221,52,18],[122,4,3]],
+  magma:   [[10,7,35],[60,15,90],[124,29,111],[190,52,98],[240,96,77],
+            [253,160,86],[253,222,160],[252,253,191]],
+  viridis: [[68,1,84],[64,67,135],[41,120,142],[34,167,132],[121,209,81],[253,231,37]],
+  iceFire: [[20,60,160],[40,150,220],[120,210,200],[235,235,150],[240,150,60],
+            [220,60,50],[120,10,30]],
+  chroma:  [[40,70,210],[120,40,210],[210,40,200],[230,40,60],[245,140,30],[120,220,60]],
+  rainbow: [[60,90,230],[40,200,210],[60,220,110],[230,210,50],[245,120,40],[225,55,90]],
+};
+const FEATURES = {
+  centroid:  {label:"Spectral centroid", unit:" Hz", palette:"turbo",   dec:0},
+  bandwidth: {label:"Spectral spread",   unit:" Hz", palette:"iceFire", dec:0},
+  flatness:  {label:"Spectral flatness", unit:"",    palette:"viridis", dec:3},
+  rms:       {label:"Loudness (RMS)",    unit:"",    palette:"magma",   dec:3},
+  chroma:    {label:"Chroma concentr.",  unit:"",    palette:"chroma",  dec:2},
+  time:      {label:"Time",              unit:" s",  palette:"rainbow", dec:1},
+};
+function rampColor(stops, t){
+  t = Math.max(0, Math.min(1, t));
+  const x = t * (stops.length - 1);
+  const i = Math.floor(x), f = x - i;
+  const a = stops[i], b = stops[Math.min(i + 1, stops.length - 1)];
+  return [a[0]+(b[0]-a[0])*f, a[1]+(b[1]-a[1])*f, a[2]+(b[2]-a[2])*f];
+}
+function cssRamp(stops){
+  return "linear-gradient(to top," +
+    stops.map((c,i)=>`rgb(${c[0]|0},${c[1]|0},${c[2]|0}) ${(i/(stops.length-1)*100).toFixed(1)}%`).join(",") + ")";
+}
+
+/* ------------------------------------------------------------------ *
+ *  Scene setup
+ * ------------------------------------------------------------------ */
+const stage = document.getElementById("stage");
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1c22);
+scene.fog = new THREE.FogExp2(0x1a1c22, 0.052);
+
+const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+stage.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.78));
+const dir = new THREE.DirectionalLight(0xffffff, 0.55);
+dir.position.set(3, 5, 4);
+scene.add(dir);
+const followLight = new THREE.PointLight(0xffffff, 0.0, 6, 2);
+scene.add(followLight);
+
+/* ------------------------------------------------------------------ *
+ *  Build the point cloud
+ * ------------------------------------------------------------------ */
+const nodes = DATA.nodes || [];
+const N = nodes.length;
+const dummy = new THREE.Object3D();
+const tmpColor = new THREE.Color();
+
+// sphere radius from loudness
+const rmsRange = (DATA.ranges && DATA.ranges.rms) || [0,1];
+const baseR = new Float32Array(N);
+for (let i=0;i<N;i++){
+  const span = (rmsRange[1]-rmsRange[0]) || 1;
+  const nrm = (nodes[i].f.rms - rmsRange[0]) / span;
+  baseR[i] = 0.016 + 0.052 * Math.pow(Math.max(0,Math.min(1,nrm)), 0.7);
+}
+
+const sphereGeo = new THREE.SphereGeometry(1, 16, 12);
+const sphereMat = new THREE.MeshLambertMaterial({color:0xffffff});
+const spheres = new THREE.InstancedMesh(sphereGeo, sphereMat, Math.max(N,1));
+spheres.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+function placeInstance(i, r){
+  dummy.position.set(nodes[i].p[0], nodes[i].p[1], nodes[i].p[2]);
+  dummy.scale.setScalar(r);
+  dummy.updateMatrix();
+  spheres.setMatrixAt(i, dummy.matrix);
+}
+for (let i=0;i<N;i++) placeInstance(i, baseR[i]);
+spheres.instanceMatrix.needsUpdate = true;
+if (N>0) scene.add(spheres);
+
+// trajectory line geometry: consecutive nodes joined head-to-tail
+const segCount = Math.max(N-1, 0);
+const linePos = new Float32Array(segCount*6);
+for (let k=0;k<segCount;k++){
+  const a=nodes[k].p, b=nodes[k+1].p;
+  linePos.set([a[0],a[1],a[2], b[0],b[1],b[2]], k*6);
+}
+const skelGeo = new THREE.BufferGeometry();
+skelGeo.setAttribute("position", new THREE.BufferAttribute(linePos,3));
+const skeleton = new THREE.LineSegments(skelGeo,
+  new THREE.LineBasicMaterial({color:0x9aa6c8, transparent:true, opacity:0.14}));
+if (segCount>0) scene.add(skeleton);
+
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute("position", new THREE.BufferAttribute(linePos.slice(),3));
+trailGeo.setDrawRange(0,0);
+const trail = new THREE.LineSegments(trailGeo,
+  new THREE.LineBasicMaterial({color:0xbfe0ff, transparent:true, opacity:0.55,
+                               blending:THREE.AdditiveBlending, depthWrite:false}));
+if (segCount>0) scene.add(trail);
+
+// glowing marker that rides the active node
+function glowTexture(){
+  const c=document.createElement("canvas"); c.width=c.height=128;
+  const g=c.getContext("2d"); const rg=g.createRadialGradient(64,64,0,64,64,64);
+  rg.addColorStop(0,"rgba(255,255,255,1)"); rg.addColorStop(0.3,"rgba(255,255,255,0.55)");
+  rg.addColorStop(1,"rgba(255,255,255,0)");
+  g.fillStyle=rg; g.fillRect(0,0,128,128);
+  return new THREE.CanvasTexture(c);
+}
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map:glowTexture(), color:0xffffff, blending:THREE.AdditiveBlending,
+  depthWrite:false, transparent:true, opacity:0}));
+glow.scale.setScalar(0.32);
+scene.add(glow);
+
+/* ------------------------------------------------------------------ *
+ *  Colour mapping
+ * ------------------------------------------------------------------ */
+let colorKey = "centroid";
+function nodeValue(i, key){ return key==="time" ? nodes[i].t : nodes[i].f[key]; }
+function applyColors(){
+  const cfg = FEATURES[colorKey];
+  const stops = PALETTES[cfg.palette];
+  const rng = (DATA.ranges && DATA.ranges[colorKey]) || [0,1];
+  const span = (rng[1]-rng[0]) || 1;
+  for (let i=0;i<N;i++){
+    const c = rampColor(stops, (nodeValue(i,colorKey)-rng[0])/span);
+    tmpColor.setRGB(c[0]/255, c[1]/255, c[2]/255);
+    spheres.setColorAt(i, tmpColor);
+  }
+  if (spheres.instanceColor) spheres.instanceColor.needsUpdate = true;
+  // legend
+  document.getElementById("legLabel").textContent = cfg.label;
+  document.getElementById("legBar").style.background = cssRamp(stops);
+  const ticks = document.getElementById("legTicks");
+  ticks.innerHTML = "";
+  for (let s=4;s>=0;s--){
+    const v = rng[0] + span*(s/4);
+    const d = document.createElement("div");
+    d.textContent = (cfg.dec>0 ? v.toFixed(cfg.dec) : Math.round(v)) + cfg.unit;
+    ticks.appendChild(d);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Camera orbit controls
+ * ------------------------------------------------------------------ */
+let theta=0.7, phi=1.12, dist=5.4, autoRotate=true;
+function updateCamera(){
+  camera.position.set(
+    dist*Math.sin(phi)*Math.sin(theta),
+    dist*Math.cos(phi),
+    dist*Math.sin(phi)*Math.cos(theta));
+  camera.lookAt(0,0,0);
+}
+const el = renderer.domElement;
+let dragging=false, px=0, py=0;
+el.addEventListener("pointerdown", e=>{ dragging=true; px=e.clientX; py=e.clientY; });
+window.addEventListener("pointerup", ()=> dragging=false);
+window.addEventListener("pointermove", e=>{
+  if (dragging){
+    theta -= (e.clientX-px)*0.006;
+    phi   -= (e.clientY-py)*0.006;
+    phi = Math.max(0.16, Math.min(3.0, phi));
+    px=e.clientX; py=e.clientY;
+  } else { hover(e); }
+});
+el.addEventListener("wheel", e=>{
+  e.preventDefault();
+  dist *= (1 + Math.sign(e.deltaY)*0.09);
+  dist = Math.max(2.2, Math.min(13, dist));
+},{passive:false});
+
+/* ------------------------------------------------------------------ *
+ *  Hover tooltip (raycast against the instanced spheres)
+ * ------------------------------------------------------------------ */
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const tip = document.getElementById("tip");
+function hover(e){
+  if (N===0) return;
+  const r = el.getBoundingClientRect();
+  ndc.x = ((e.clientX-r.left)/r.width)*2 - 1;
+  ndc.y = -((e.clientY-r.top)/r.height)*2 + 1;
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(spheres);
+  if (hit.length){
+    const nd = nodes[hit[0].instanceId];
+    tip.style.display="block";
+    tip.style.left=(e.clientX+14)+"px";
+    tip.style.top=(e.clientY+14)+"px";
+    tip.innerHTML =
+      `<b>t = ${nd.t.toFixed(2)} s</b><br>`+
+      `centroid ${Math.round(nd.f.centroid)} Hz<br>`+
+      `spread ${Math.round(nd.f.bandwidth)} Hz<br>`+
+      `flatness ${nd.f.flatness.toFixed(3)}<br>`+
+      `chroma ${nd.f.chroma.toFixed(2)}`;
+  } else { tip.style.display="none"; }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Audio + playback animation
+ * ------------------------------------------------------------------ */
+const audio = document.getElementById("audio");
+const playBtn = document.getElementById("play");
+const scrub = document.getElementById("scrub");
+const clock = document.getElementById("clock");
+const duration = DATA.duration || 0;
+let activeIdx = -1;
+
+function fmt(s){ s=Math.max(0,s||0); const m=Math.floor(s/60);
+  return m+":"+String(Math.floor(s%60)).padStart(2,"0"); }
+
+function nodeAtTime(t){           // largest node index with node.t <= t
+  let lo=0, hi=N-1, res=0;
+  while (lo<=hi){ const m=(lo+hi)>>1;
+    if (nodes[m].t<=t){ res=m; lo=m+1; } else hi=m-1; }
+  return res;
+}
+function setActive(idx){
+  if (idx===activeIdx || N===0) return;
+  if (activeIdx>=0) placeInstance(activeIdx, baseR[activeIdx]);   // restore previous
+  activeIdx = idx;
+  // grow the glowing trail up to the active segment
+  trailGeo.setDrawRange(0, Math.max(0, Math.min(segCount, idx))*2);
+  // now-playing readout
+  const f = nodes[idx].f;
+  document.getElementById("nCent").textContent = Math.round(f.centroid)+" Hz";
+  document.getElementById("nBand").textContent = Math.round(f.bandwidth)+" Hz";
+  document.getElementById("nFlat").textContent = f.flatness.toFixed(3);
+  document.getElementById("nRms").textContent  = f.rms.toFixed(3);
+  document.getElementById("nChr").textContent  = f.chroma.toFixed(2);
+}
+
+playBtn.addEventListener("click", togglePlay);
+function togglePlay(){
+  if (audio.paused){ audio.play(); playBtn.innerHTML="&#10073;&#10073;"; }
+  else { audio.pause(); playBtn.innerHTML="&#9654;"; }
+}
+audio.addEventListener("ended", ()=> playBtn.innerHTML="&#9654;");
+let isScrubbing = false;
+scrub.addEventListener("input", ()=>{
+  if (duration>0) audio.currentTime = (scrub.value/100)*duration;
+});
+scrub.addEventListener("pointerdown", ()=> isScrubbing=true);
+window.addEventListener("pointerup", ()=> isScrubbing=false);
+document.getElementById("speed").addEventListener("change", e=>{
+  audio.playbackRate = parseFloat(e.target.value);
+});
+
+/* ------------------------------------------------------------------ *
+ *  UI wiring
+ * ------------------------------------------------------------------ */
+document.getElementById("colorBy").addEventListener("change", e=>{
+  colorKey = e.target.value; applyColors();
+});
+document.getElementById("tRotate").addEventListener("change", e=> autoRotate=e.target.checked);
+document.getElementById("tLines").addEventListener("change", e=> skeleton.visible=e.target.checked);
+document.getElementById("tTrail").addEventListener("change", e=> trail.visible=e.target.checked);
+window.addEventListener("keydown", e=>{
+  if (e.code==="Space"){ e.preventDefault(); togglePlay(); }
+  if (e.key==="r"||e.key==="R"){ theta=0.7; phi=1.12; dist=5.4; }
+});
+
+/* ------------------------------------------------------------------ *
+ *  Render loop
+ * ------------------------------------------------------------------ */
+function resize(){
+  const w=stage.clientWidth, h=stage.clientHeight;
+  renderer.setSize(w,h);
+  camera.aspect = w/h; camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+
+let pulse=0;
+function loop(){
+  requestAnimationFrame(loop);
+  if (autoRotate && !dragging) theta += 0.0016;
+  updateCamera();
+
+  const t = audio.currentTime || 0;
+  if (N>0){
+    setActive(nodeAtTime(t));
+    pulse += 0.12;
+    const r = baseR[activeIdx] * (1.7 + 0.45*Math.sin(pulse));
+    placeInstance(activeIdx, r);
+    spheres.instanceMatrix.needsUpdate = true;
+    const p = nodes[activeIdx].p;
+    glow.position.set(p[0],p[1],p[2]);
+    glow.material.opacity = audio.paused ? 0.45 : 0.65+0.25*Math.sin(pulse);
+    followLight.position.set(p[0],p[1],p[2]);
+    followLight.intensity = audio.paused ? 0.4 : 0.8;
+  }
+
+  // transport readout
+  if (!isScrubbing) scrub.value = duration>0 ? (t/duration)*100 : 0;
+  clock.textContent = fmt(t)+" / "+fmt(duration);
+
+  renderer.render(scene, camera);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Boot
+ * ------------------------------------------------------------------ */
+document.getElementById("titleText").textContent = DATA.title || "Birdsong in 3D";
+document.getElementById("titleSub").textContent =
+  (DATA.nodeCount||N) + " moments · " + (duration).toFixed(1) +
+  "s · drag to orbit, scroll to zoom, hover a sphere for detail";
+applyColors();
+resize();
+updateCamera();
+if (N>0) setActive(0);
+loop();
+</script>
+</body>
+</html>
